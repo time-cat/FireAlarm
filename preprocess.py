@@ -106,33 +106,43 @@ def load_rgb(path):
 
 # ============== CROP & ALIGN ==============
 
-def crop_align_rgb(rgb_img, rgb_pts, thermal_pts, thermal_shape=(24, 32)):
+def crop_align_rgb(rgb_img, rgb_pts, thermal_pts, output_h, output_w, thermal_shape=(24, 32)):
     """
     Use perspective transform (Homography) to crop the RGB image
-    to match the thermal sensor's field-of-view.
+    directly to the target output size, avoiding a two-step
+    downsample-then-upsample pipeline.
+
+    The thermal points (in 24x32 space) are scaled up to the output
+    resolution, so the homography maps RGB → output resolution directly.
 
     Args:
         rgb_img:       (H_rgb, W_rgb, 3) uint8
         rgb_pts:       (N, 2) float32  - manually labelled points in RGB space
-        thermal_pts:   (N, 2) float32  - corresponding points in thermal space
-        thermal_shape: (H_th, W_th)
+        thermal_pts:   (N, 2) float32  - corresponding points in thermal space (24×32 grid)
+        output_h:      int  - desired output height (e.g., 64)
+        output_w:      int  - desired output width  (e.g., 48)
+        thermal_shape: (H_th, W_th) - original thermal grid size
 
     Returns:
-        warped_rgb: (H_th, W_th, 3) uint8  - RGB image aligned to thermal grid
+        warped_rgb: (output_h, output_w, 3) uint8  - RGB image aligned and scaled
     """
     H_th, W_th = thermal_shape
 
-    # Compute homography from RGB -> thermal
-    H_matrix, _ = cv2.findHomography(rgb_pts, thermal_pts)
+    # Scale thermal points from (24, 32) to (output_h, output_w)
+    scale_x = output_w / W_th
+    scale_y = output_h / H_th
+    thermal_pts_scaled = thermal_pts * [scale_x, scale_y]  # element-wise scaling
+
+    # Compute homography from RGB -> output resolution
+    H_matrix, _ = cv2.findHomography(rgb_pts, thermal_pts_scaled)
 
     if H_matrix is None:
         # Fallback: if Homography fails (e.g., collinear points), use affine transform
         print("[WARN] Homography computation failed, falling back to Affine transform.")
-        H_matrix, _ = cv2.getAffineTransform(rgb_pts[:3], thermal_pts[:3])
-        # Warp affine
-        warped = cv2.warpAffine(rgb_img, H_matrix, (W_th, H_th), flags=cv2.INTER_LINEAR)
+        H_matrix, _ = cv2.getAffineTransform(rgb_pts[:3], thermal_pts_scaled[:3])
+        warped = cv2.warpAffine(rgb_img, H_matrix, (output_w, output_h), flags=cv2.INTER_LINEAR)
     else:
-        warped = cv2.warpPerspective(rgb_img, H_matrix, (W_th, H_th), flags=cv2.INTER_LINEAR)
+        warped = cv2.warpPerspective(rgb_img, H_matrix, (output_w, output_h), flags=cv2.INTER_LINEAR)
 
     return warped
 
@@ -144,34 +154,33 @@ def resize_image(img, target_h, target_w):
     return cv2.resize(img, (target_w, target_h), interpolation=cv2.INTER_AREA)
 
 
-# ============== NORMALIZE THERMAL ==============
-
-def normalize_thermal(thermal_celsius):
-    """
-    Normalize thermal data to [0, 1] range.
-    Simple approach: divide by 300 (max possible temp in °C for typical fires).
-    Also clip to [0, 1].
-    """
-    norm = thermal_celsius.astype(np.float32) / 300.0
-    return np.clip(norm, 0.0, 1.0)
-
-
 # ============== FUSE ==============
 
-def fuse_channels(rgb_resized, thermal_resized):
+def fuse_channels(rgb_resized, thermal_resized, thermal_min=5.0, thermal_max=85.0):
     """
     Build 4-channel tensor: [R, G, B, Thermal_norm].
-    All inputs are (H, W) or (H, W, 3).
-    Output shape: (H, W, 4), dtype float32.
-    """
-    # rgb_resized: (H, W, 3) uint8
-    # thermal_resized: (H, W) float32 -> normalized [0,1]
 
-    # Normalize RGB to [0, 1] as well
+    RGB is normalized to [0, 1] by dividing by 255.
+    Thermal is min-max normalized to [0, 1] using the sensor's valid range.
+
+    Args:
+        rgb_resized:    (H, W, 3) uint8
+        thermal_resized: (H, W) float32  - raw temperatures in °C
+        thermal_min:    float  - minimum valid temperature (default 5°C)
+        thermal_max:    float  - maximum valid temperature (default 85°C)
+
+    Returns:
+        fused: (H, W, 4) float32  - [R, G, B, Thermal_norm]
+    """
+    # Normalize RGB to [0, 1]
     rgb_float = rgb_resized.astype(np.float32) / 255.0
 
+    # Normalize thermal to [0, 1] using sensor range
+    thermal_norm = (thermal_resized.astype(np.float32) - thermal_min) / (thermal_max - thermal_min)
+    thermal_norm = np.clip(thermal_norm, 0.0, 1.0)
+
     # Stack: (H, W, 3) + (H, W, 1) -> (H, W, 4)
-    thermal_ch = thermal_resized[..., np.newaxis]          # (H, W, 1)
+    thermal_ch = thermal_norm[..., np.newaxis]          # (H, W, 1)
     fused = np.concatenate([rgb_float, thermal_ch], axis=-1)  # (H, W, 4)
     return fused
 
@@ -214,20 +223,20 @@ def process_class(class_name, rgb_pts, thermal_pts):
             rgb_img  = load_rgb(rgb_path)
             thermal  = load_thermal(thermal_path)
 
-            # 2. Crop & align RGB to thermal FOV
-            rgb_aligned = crop_align_rgb(rgb_img, rgb_pts, thermal_pts)
+            # 2. Crop & align RGB directly to target output size
+            #    (avoids a costly downsample-then-upsample pipeline)
+            rgb_resized = crop_align_rgb(rgb_img, rgb_pts, thermal_pts,
+                                         TARGET_H, TARGET_W)
 
-            # 3. Resize both to target size
-            rgb_resized    = resize_image(rgb_aligned, TARGET_H, TARGET_W)
+            # 3. Resize thermal to target size (only one interpolation step)
             thermal_resized = resize_image(thermal, TARGET_H, TARGET_W)
 
-            # 4. Normalize thermal
-            thermal_norm = normalize_thermal(thermal_resized)
+            # 4. Fuse -> (H, W, 4)
+            #    fuse_channels handles both RGB normalization (/255) and
+            #    thermal min-max normalization (5–85°C → [0,1]) internally.
+            fused = fuse_channels(rgb_resized, thermal_resized)
 
-            # 5. Fuse -> (H, W, 4)
-            fused = fuse_channels(rgb_resized, thermal_norm)
-
-            # 6. Save
+            # 5. Save
             out_path = os.path.join(out_dir, f"{rgb_stem}.npy")
             np.save(out_path, fused)  # shape (TARGET_H, TARGET_W, 4)
 
