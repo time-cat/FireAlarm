@@ -75,7 +75,7 @@ class FireAlarmCNN(nn.Module):
         self.classifier = nn.Sequential(
             nn.Linear(64, 32),
             nn.ReLU(inplace=True),
-            nn.Dropout(0.3),
+            nn.Dropout(0.5),
             nn.Linear(32, num_classes),
         )
 
@@ -292,20 +292,20 @@ if __name__ == "__main__":
                         help="Path to fused dataset (default: dataset_fused)")
     parser.add_argument("--save-dir", type=str, default="checkpoints",
                         help="Directory to save checkpoints (default: checkpoints)")
-    parser.add_argument("--epochs", type=int, default=50,
-                        help="Number of training epochs (default: 50)")
-    parser.add_argument("--batch-size", type=int, default=32,
-                        help="Batch size (default: 32)")
+    parser.add_argument("--epochs", type=int, default=100,
+                        help="Number of training epochs (default: 100)")
+    parser.add_argument("--batch-size", type=int, default=16,
+                        help="Batch size (default: 16)")
     parser.add_argument("--lr", type=float, default=1e-3,
                         help="Initial learning rate (default: 0.001)")
-    parser.add_argument("--weight-decay", type=float, default=1e-4,
-                        help="Weight decay (default: 0.0001)")
-    parser.add_argument("--train-split", type=float, default=0.7,
-                        help="Fraction for training (default: 0.7)")
-    parser.add_argument("--val-split", type=float, default=0.15,
-                        help="Fraction for validation (default: 0.15)")
-    parser.add_argument("--test-split", type=float, default=0.15,
-                        help="Fraction for testing (default: 0.15)")
+    parser.add_argument("--weight-decay", type=float, default=1e-3,
+                        help="Weight decay (default: 0.001)")
+    parser.add_argument("--train-split", type=float, default=0.8,
+                        help="Fraction for training (default: 0.8)")
+    parser.add_argument("--val-split", type=float, default=0.1,
+                        help="Fraction for validation (default: 0.1)")
+    parser.add_argument("--test-split", type=float, default=0.1,
+                        help="Fraction for testing (default: 0.1)")
     parser.add_argument("--workers", type=int, default=0,
                         help="Number of DataLoader workers (default: 0)")
     parser.add_argument("--seed", type=int, default=42,

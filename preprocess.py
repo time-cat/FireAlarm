@@ -4,10 +4,10 @@ preprocess.py
 Offline preprocessing pipeline for RGB + Thermal fusion dataset.
 
 Steps:
-  1. Load raw RGB images (e.g., OV2640, 320×240) and thermal arrays (MLX90640, 32×24).
+  1. Load raw RGB images (e.g., OV2640) and thermal arrays (MLX90640).
   2. Manually calibrate using a set of corresponding points → compute Homography matrix.
   3. Crop & warp the RGB image to match the field-of-view of the thermal sensor.
-  4. Resize both modalities to a common small size (e.g., 64×48).
+  4. Resize both modalities to a common small size.
   5. Build a 4-channel tensor: [R, G, B, Thermal_normalized].
   6. Save as `.npy` files for fast training.
 
