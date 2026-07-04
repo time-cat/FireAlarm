@@ -1,0 +1,315 @@
+"""
+train.py
+========
+PyTorch training script for RGB + Thermal (4-channel) fire classification.
+
+Model: A lightweight CNN designed for embedded deployment (STM32H7).
+Input shape: (4, 64, 48)  →  [R, G, B, Thermal_norm]
+Output: 3 classes  →  normal (0), warning (1), fire (2)
+
+Usage:
+  python train.py
+"""
+
+import os
+import time
+import argparse
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.tensorboard import SummaryWriter
+
+# Local imports
+from dataset import FireAlarmFusedDataset, get_dataloaders
+
+
+# ======================================================================
+# Model Definition — Lightweight CNN for 4-channel input
+# ======================================================================
+
+class FireAlarmCNN(nn.Module):
+    """
+    A compact CNN designed for embedded deployment on STM32H7.
+
+    Architecture:
+      - 4 input channels (R, G, B, Thermal)
+      - 3 convolutional blocks (Conv + BN + ReLU + MaxPool)
+      - 2 fully-connected layers
+      - Output: 3 classes (normal, warning, fire)
+
+    Total params: ~156K (lightweight for H7 inference).
+    """
+
+    def __init__(self, in_channels=4, num_classes=3):
+        super().__init__()
+
+        # Block 1: (4, 64, 48) → (16, 32, 24)
+        self.conv1 = nn.Sequential(
+            nn.Conv2d(in_channels, 16, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(16),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+        )
+
+        # Block 2: (16, 32, 24) → (32, 16, 12)
+        self.conv2 = nn.Sequential(
+            nn.Conv2d(16, 32, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+        )
+
+        # Block 3: (32, 16, 12) → (64, 8, 6)
+        self.conv3 = nn.Sequential(
+            nn.Conv2d(32, 64, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+        )
+
+        # Global Average Pooling → (64, 1, 1)
+        self.gap = nn.AdaptiveAvgPool2d(1)
+
+        # Classifier
+        self.classifier = nn.Sequential(
+            nn.Linear(64, 32),
+            nn.ReLU(inplace=True),
+            nn.Dropout(0.3),
+            nn.Linear(32, num_classes),
+        )
+
+        # Weight initialization
+        self._init_weights()
+
+    def _init_weights(self):
+        for m in self.modules():
+            if isinstance(m, nn.Conv2d):
+                nn.init.kaiming_normal_(m.weight, mode="fan_out", nonlinearity="relu")
+            elif isinstance(m, nn.BatchNorm2d):
+                nn.init.constant_(m.weight, 1)
+                nn.init.constant_(m.bias, 0)
+
+    def forward(self, x):
+        # x: (B, 4, H, W)
+        x = self.conv1(x)   # (B, 16, H/2, W/2)
+        x = self.conv2(x)   # (B, 32, H/4, W/4)
+        x = self.conv3(x)   # (B, 64, H/8, W/8)
+        x = self.gap(x)     # (B, 64, 1, 1)
+        x = torch.flatten(x, 1)  # (B, 64)
+        x = self.classifier(x)   # (B, 3)
+        return x
+
+
+# ======================================================================
+# Training Utilities
+# ======================================================================
+
+class AverageMeter:
+    """Computes and stores the average and current value."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.val = 0
+        self.avg = 0
+        self.sum = 0
+        self.count = 0
+
+    def update(self, val, n=1):
+        self.val = val
+        self.sum += val * n
+        self.count += n
+        self.avg = self.sum / self.count
+
+
+def accuracy(output, target, topk=(1,)):
+    """Computes the accuracy over the k top predictions."""
+    with torch.no_grad():
+        maxk = max(topk)
+        batch_size = target.size(0)
+
+        _, pred = output.topk(maxk, 1, True, True)
+        pred = pred.t()
+        correct = pred.eq(target.view(1, -1).expand_as(pred))
+
+        res = []
+        for k in topk:
+            correct_k = correct[:k].reshape(-1).float().sum(0, keepdim=True)
+            res.append(correct_k.mul_(100.0 / batch_size))
+        return res
+
+
+def train_one_epoch(model, loader, criterion, optimizer, device, epoch):
+    model.train()
+    loss_meter = AverageMeter()
+    acc_meter  = AverageMeter()
+
+    tic = time.time()
+    for batch_idx, (inputs, targets) in enumerate(loader):
+        inputs, targets = inputs.to(device), targets.to(device)
+
+        # Forward
+        outputs = model(inputs)
+        loss = criterion(outputs, targets)
+
+        # Backward
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        # Statistics
+        acc1, = accuracy(outputs, targets, topk=(1,))
+        loss_meter.update(loss.item(), inputs.size(0))
+        acc_meter.update(acc1.item(), inputs.size(0))
+
+        if batch_idx % 10 == 0:
+            print(f"  Train | Epoch {epoch} | Batch {batch_idx}/{len(loader)} | "
+                  f"Loss: {loss_meter.avg:.4f} | Acc@1: {acc_meter.avg:.2f}%")
+
+    toc = time.time()
+    print(f"  === Train Epoch {epoch} === Loss: {loss_meter.avg:.4f} "
+          f"Acc@1: {acc_meter.avg:.2f}% Time: {toc-tic:.1f}s")
+    return loss_meter.avg, acc_meter.avg
+
+
+@torch.no_grad()
+def validate(model, loader, criterion, device, epoch):
+    model.eval()
+    loss_meter = AverageMeter()
+    acc_meter  = AverageMeter()
+
+    for inputs, targets in loader:
+        inputs, targets = inputs.to(device), targets.to(device)
+        outputs = model(inputs)
+        loss = criterion(outputs, targets)
+
+        acc1, = accuracy(outputs, targets, topk=(1,))
+        loss_meter.update(loss.item(), inputs.size(0))
+        acc_meter.update(acc1.item(), inputs.size(0))
+
+    print(f"  === Val   Epoch {epoch} === Loss: {loss_meter.avg:.4f} "
+          f"Acc@1: {acc_meter.avg:.2f}%")
+    return loss_meter.avg, acc_meter.avg
+
+
+# ======================================================================
+# Main Training Loop
+# ======================================================================
+
+def main(args):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"[INFO] Using device: {device}")
+
+    # Create output directory
+    os.makedirs(args.save_dir, exist_ok=True)
+
+    # TensorBoard writer
+    writer = SummaryWriter(log_dir=os.path.join(args.save_dir, "logs"))
+
+    # Data
+    train_loader, val_loader, test_loader = get_dataloaders(
+        root_dir=args.data_dir,
+        batch_size=args.batch_size,
+        train_split=args.train_split,
+        val_split=args.val_split,
+        test_split=args.test_split,
+        num_workers=args.workers,
+        seed=args.seed,
+    )
+
+    # Model
+    model = FireAlarmCNN(in_channels=4, num_classes=3).to(device)
+    total_params = sum(p.numel() for p in model.parameters())
+    print(f"[INFO] Model parameters: {total_params:,}")
+
+    # Loss & Optimizer
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+
+    # Learning rate scheduler
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
+
+    # Training loop
+    best_val_acc = 0.0
+    for epoch in range(1, args.epochs + 1):
+        print(f"\n{'='*60}")
+        print(f"Epoch {epoch}/{args.epochs}")
+        print(f"{'='*60}")
+
+        # Train
+        train_loss, train_acc = train_one_epoch(model, train_loader, criterion,
+                                                 optimizer, device, epoch)
+        writer.add_scalar("Loss/train", train_loss, epoch)
+        writer.add_scalar("Acc/train", train_acc, epoch)
+
+        # Validate
+        val_loss, val_acc = validate(model, val_loader, criterion, device, epoch)
+        writer.add_scalar("Loss/val", val_loss, epoch)
+        writer.add_scalar("Acc/val", val_acc, epoch)
+
+        # Scheduler step
+        scheduler.step()
+        current_lr = scheduler.get_last_lr()[0]
+        writer.add_scalar("LR", current_lr, epoch)
+
+        # Save checkpoint if best validation accuracy
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            checkpoint = {
+                "epoch": epoch,
+                "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "best_val_acc": best_val_acc,
+                "args": args,
+            }
+            best_path = os.path.join(args.save_dir, "best_model.pth")
+            torch.save(checkpoint, best_path)
+            print(f"[INFO] Best model saved to {best_path} (Acc: {best_val_acc:.2f}%)")
+
+    # Final test evaluation
+    print(f"\n{'='*60}")
+    print("Final Test Evaluation")
+    print(f"{'='*60}")
+    # Reload best model
+    checkpoint = torch.load(os.path.join(args.save_dir, "best_model.pth"), map_location=device)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    test_loss, test_acc = validate(model, test_loader, criterion, device, "final")
+    print(f"\n[DONE] Test Accuracy: {test_acc:.2f}%")
+    print(f"       Best Val Accuracy: {best_val_acc:.2f}%")
+
+    writer.close()
+    print(f"\nTraining complete. Results saved to {args.save_dir}")
+
+
+# ======================================================================
+# Entry Point
+# ======================================================================
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="FireAlarm RGB-Thermal Fusion Training")
+    parser.add_argument("--data-dir", type=str, default="dataset_fused",
+                        help="Path to fused dataset (default: dataset_fused)")
+    parser.add_argument("--save-dir", type=str, default="checkpoints",
+                        help="Directory to save checkpoints (default: checkpoints)")
+    parser.add_argument("--epochs", type=int, default=50,
+                        help="Number of training epochs (default: 50)")
+    parser.add_argument("--batch-size", type=int, default=32,
+                        help="Batch size (default: 32)")
+    parser.add_argument("--lr", type=float, default=1e-3,
+                        help="Initial learning rate (default: 0.001)")
+    parser.add_argument("--weight-decay", type=float, default=1e-4,
+                        help="Weight decay (default: 0.0001)")
+    parser.add_argument("--train-split", type=float, default=0.7,
+                        help="Fraction for training (default: 0.7)")
+    parser.add_argument("--val-split", type=float, default=0.15,
+                        help="Fraction for validation (default: 0.15)")
+    parser.add_argument("--test-split", type=float, default=0.15,
+                        help="Fraction for testing (default: 0.15)")
+    parser.add_argument("--workers", type=int, default=0,
+                        help="Number of DataLoader workers (default: 0)")
+    parser.add_argument("--seed", type=int, default=42,
+                        help="Random seed (default: 42)")
+    args = parser.parse_args()
+
+    main(args)
