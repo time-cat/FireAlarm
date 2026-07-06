@@ -31,56 +31,47 @@ from dataset import FireAlarmFusedDataset, get_dataloaders
 
 class FireAlarmCNN(nn.Module):
     """
-    A compact CNN designed for embedded deployment on STM32H7.
-
-    Architecture:
-      - 4 input channels (R, G, B, Thermal)
-      - 3 convolutional blocks (Conv + BN + ReLU + MaxPool)
-      - 2 fully-connected layers
-      - Output: 3 classes (normal, warning, fire)
-
-    Total params: ~156K (lightweight for H7 inference).
+    极度轻量化的 CNN 模型（通道减半版）。
+    参数量：~6.7K (FP32 大小约 26KB)
     """
-
     def __init__(self, in_channels=4, num_classes=3):
         super().__init__()
 
-        # Block 1: (4, 64, 48) → (16, 32, 24)
+        # Block 1: (4, 64, 48) → (8, 32, 24)
         self.conv1 = nn.Sequential(
-            nn.Conv2d(in_channels, 16, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.Conv2d(in_channels, 8, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(8),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(kernel_size=2, stride=2),
+        )
+
+        # Block 2: (8, 32, 24) → (16, 16, 12)
+        self.conv2 = nn.Sequential(
+            nn.Conv2d(8, 16, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(16),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Block 2: (16, 32, 24) → (32, 16, 12)
-        self.conv2 = nn.Sequential(
+        # Block 3: (16, 16, 12) → (32, 8, 6)
+        self.conv3 = nn.Sequential(
             nn.Conv2d(16, 32, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(32),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Block 3: (32, 16, 12) → (64, 8, 6)
-        self.conv3 = nn.Sequential(
-            nn.Conv2d(32, 64, kernel_size=3, stride=1, padding=1, bias=False),
-            nn.BatchNorm2d(64),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(kernel_size=2, stride=2),
-        )
-
-        # Global Average Pooling → (64, 1, 1)
+        # Global Average Pooling → (32, 1, 1)
         self.gap = nn.AdaptiveAvgPool2d(1)
 
         # Classifier
         self.classifier = nn.Sequential(
-            nn.Linear(64, 32),
+            nn.Linear(32, 16),
             nn.ReLU(inplace=True),
             nn.Dropout(0.5),
-            nn.Linear(32, num_classes),
+            nn.Linear(16, num_classes),
         )
 
-        # Weight initialization
         self._init_weights()
 
     def _init_weights(self):
@@ -92,12 +83,11 @@ class FireAlarmCNN(nn.Module):
                 nn.init.constant_(m.bias, 0)
 
     def forward(self, x):
-        # x: (B, 4, H, W)
-        x = self.conv1(x)   # (B, 16, H/2, W/2)
-        x = self.conv2(x)   # (B, 32, H/4, W/4)
-        x = self.conv3(x)   # (B, 64, H/8, W/8)
-        x = self.gap(x)     # (B, 64, 1, 1)
-        x = torch.flatten(x, 1)  # (B, 64)
+        x = self.conv1(x)   # (B, 8, H/2, W/2)
+        x = self.conv2(x)   # (B, 16, H/4, W/4)
+        x = self.conv3(x)   # (B, 32, H/8, W/8)
+        x = self.gap(x)     # (B, 32, 1, 1)
+        x = torch.flatten(x, 1)  # (B, 32)
         x = self.classifier(x)   # (B, 3)
         return x
 
@@ -334,7 +324,7 @@ if __name__ == "__main__":
                         help="Path to fused dataset (default: dataset_fused)")
     parser.add_argument("--save-dir", type=str, default="checkpoints",
                         help="Directory to save checkpoints (default: checkpoints)")
-    parser.add_argument("--epochs", type=int, default=100,
+    parser.add_argument("--epochs", type=int, default=50,
                         help="Number of training epochs (default: 100)")
     parser.add_argument("--batch-size", type=int, default=16,
                         help="Batch size (default: 16)")
