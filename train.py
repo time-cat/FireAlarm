@@ -14,11 +14,12 @@ Usage:
 import os
 import time
 import argparse
+import csv
 import numpy as np
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.tensorboard import SummaryWriter
 
 # Local imports
 from dataset import FireAlarmFusedDataset, get_dataloaders
@@ -123,6 +124,23 @@ class AverageMeter:
         self.avg = self.sum / self.count
 
 
+class CSVWriter:
+    """Fallback metric writer when TensorBoard is unavailable."""
+
+    def __init__(self, log_path):
+        self.log_path = log_path
+        self._file = open(log_path, "w", newline="", encoding="utf-8")
+        self._writer = csv.writer(self._file)
+        self._writer.writerow(["tag", "step", "value"])
+
+    def add_scalar(self, tag, value, step):
+        self._writer.writerow([tag, step, float(value)])
+        self._file.flush()
+
+    def close(self):
+        self._file.close()
+
+
 def accuracy(output, target, topk=(1,)):
     """Computes the accuracy over the k top predictions."""
     with torch.no_grad():
@@ -204,8 +222,11 @@ def main(args):
     # Create output directory
     os.makedirs(args.save_dir, exist_ok=True)
 
-    # TensorBoard writer
-    writer = SummaryWriter(log_dir=os.path.join(args.save_dir, "logs"))
+    # Metric writer
+    log_dir = os.path.join(args.save_dir, "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    writer = CSVWriter(os.path.join(log_dir, "metrics.csv"))
+    print(f"[INFO] Using CSV logs: {writer.log_path}")
 
     # Data
     train_loader, val_loader, test_loader = get_dataloaders(
