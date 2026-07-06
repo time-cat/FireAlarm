@@ -116,7 +116,6 @@ def export_model_to_onnx(model, onnx_path, device, opset_version=11):
         do_constant_folding=True,
         input_names=["input"],
         output_names=["output"],
-        dynamic_axes={"input": {0: "batch"}, "output": {0: "batch"}},
     )
     print(f"[INFO] ONNX model exported to {onnx_path}")
 
