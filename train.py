@@ -102,6 +102,25 @@ class FireAlarmCNN(nn.Module):
         return x
 
 
+def export_model_to_onnx(model, onnx_path, device, opset_version=11):
+    """Export the trained PyTorch model to ONNX for X-CUBE-AI import."""
+    model.eval()
+    dummy_input = torch.randn(1, 4, 64, 48, device=device)
+
+    torch.onnx.export(
+        model,
+        dummy_input,
+        onnx_path,
+        export_params=True,
+        opset_version=opset_version,
+        do_constant_folding=True,
+        input_names=["input"],
+        output_names=["output"],
+        dynamic_axes={"input": {0: "batch"}, "output": {0: "batch"}},
+    )
+    print(f"[INFO] ONNX model exported to {onnx_path}")
+
+
 # ======================================================================
 # Training Utilities
 # ======================================================================
@@ -216,7 +235,7 @@ def validate(model, loader, criterion, device, epoch):
 # ======================================================================
 
 def main(args):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cpu")
     print(f"[INFO] Using device: {device}")
 
     # Create output directory
@@ -299,6 +318,9 @@ def main(args):
     print(f"\n[DONE] Test Accuracy: {test_acc:.2f}%")
     print(f"       Best Val Accuracy: {best_val_acc:.2f}%")
 
+    # Export ONNX for X-CUBE-AI by default after training. Keep the .pth checkpoint for retraining/debugging.
+    export_model_to_onnx(model, args.onnx_path, device, opset_version=args.onnx_opset)
+
     writer.close()
     print(f"\nTraining complete. Results saved to {args.save_dir}")
 
@@ -331,6 +353,13 @@ if __name__ == "__main__":
                         help="Number of DataLoader workers (default: 0)")
     parser.add_argument("--seed", type=int, default=42,
                         help="Random seed (default: 42)")
+    parser.add_argument("--onnx-path", type=str, default=None,
+                        help="Path to save ONNX model (default: <save-dir>/best_model.onnx)")
+    parser.add_argument("--onnx-opset", type=int, default=11,
+                        help="ONNX opset version (default: 11)")
     args = parser.parse_args()
+
+    if args.onnx_path is None:
+        args.onnx_path = os.path.join(args.save_dir, "best_model.onnx")
 
     main(args)
