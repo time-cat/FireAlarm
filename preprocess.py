@@ -36,7 +36,7 @@ THERMAL_W = 32
 CALIB_PARAMS_FILE = "calibration_params.json"
 
 def load_calibration_params(path=CALIB_PARAMS_FILE):
-    """Load rotate90_crop_scale calibration parameters."""
+    """Load rotate90_crop calibration parameters."""
     if not os.path.exists(path):
         raise FileNotFoundError(
             f"Calibration params file not found: {path}. "
@@ -46,7 +46,7 @@ def load_calibration_params(path=CALIB_PARAMS_FILE):
     with open(path, "r", encoding="utf-8") as f:
         calib = json.load(f)
 
-    if calib.get("method") != "rotate90_crop_scale":
+    if calib.get("method") != "rotate90_crop":
         raise ValueError(f"Unsupported calibration method: {calib.get('method')}")
 
     p = calib["params"]
@@ -55,8 +55,6 @@ def load_calibration_params(path=CALIB_PARAMS_FILE):
         "crop_y": float(p["crop_y"]),
         "crop_w": float(p["crop_w"]),
         "crop_h": float(p["crop_h"]),
-        "scale_x": float(p["scale_x"]),
-        "scale_y": float(p["scale_y"]),
     }
 
 
