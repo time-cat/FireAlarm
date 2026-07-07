@@ -38,7 +38,7 @@ class FireAlarmCNN(nn.Module):
     3 个卷积块 + GAP + 2 层全连接的结构，方便 int8 导出和 STM32 端实现。
     """
 
-    def __init__(self, in_channels=4, num_classes=3, channels=(12, 24, 48), hidden_dim=32):
+    def __init__(self, in_channels=4, num_classes=3, channels=(16, 32, 64), hidden_dim=64):
         super().__init__()
 
         if len(channels) != 3:
@@ -46,7 +46,7 @@ class FireAlarmCNN(nn.Module):
 
         c1, c2, c3 = channels
 
-        # Block 1: (4, 64, 48) → (12, 32, 24)
+        # Block 1: (4, 64, 48) → (16, 32, 24)
         self.conv1 = nn.Sequential(
             nn.Conv2d(in_channels, c1, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(c1),
@@ -54,7 +54,7 @@ class FireAlarmCNN(nn.Module):
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Block 2: (12, 32, 24) → (24, 16, 12)
+        # Block 2: (16, 32, 24) → (32, 16, 12)
         self.conv2 = nn.Sequential(
             nn.Conv2d(c1, c2, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(c2),
@@ -62,7 +62,7 @@ class FireAlarmCNN(nn.Module):
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Block 3: (24, 16, 12) → (48, 8, 6)
+        # Block 3: (32, 16, 12) → (64, 8, 6)
         self.conv3 = nn.Sequential(
             nn.Conv2d(c2, c3, kernel_size=3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(c3),
@@ -70,7 +70,7 @@ class FireAlarmCNN(nn.Module):
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Global Average Pooling → (48, 1, 1)
+        # Global Average Pooling → (64, 1, 1)
         self.gap = nn.AdaptiveAvgPool2d(1)
 
         # Classifier
@@ -97,11 +97,11 @@ class FireAlarmCNN(nn.Module):
                 nn.init.constant_(m.bias, 0)
 
     def forward(self, x):
-        x = self.conv1(x)   # (B, 8, H/2, W/2)
-        x = self.conv2(x)   # (B, 16, H/4, W/4)
-        x = self.conv3(x)   # (B, 32, H/8, W/8)
-        x = self.gap(x)     # (B, 32, 1, 1)
-        x = torch.flatten(x, 1)  # (B, 32)
+        x = self.conv1(x)   # (B, 16, H/2, W/2)
+        x = self.conv2(x)   # (B, 32, H/4, W/4)
+        x = self.conv3(x)   # (B, 64, H/8, W/8)
+        x = self.gap(x)     # (B, 64, 1, 1)
+        x = torch.flatten(x, 1)  # (B, 64)
         x = self.classifier(x)   # (B, 3)
         return x
 
@@ -262,7 +262,12 @@ def main(args):
     )
 
     # Model
-    model = FireAlarmCNN(in_channels=4, num_classes=3).to(device)
+    model = FireAlarmCNN(
+        in_channels=4,
+        num_classes=3,
+        channels=(args.c1_channels, args.c2_channels, args.c3_channels),
+        hidden_dim=args.hidden_dim,
+    ).to(device)
     total_params = sum(p.numel() for p in model.parameters())
     print(f"[INFO] Model parameters: {total_params:,}")
     print(f"[INFO] Model width: channels={model.channels}, hidden_dim={model.hidden_dim}")
@@ -339,7 +344,7 @@ if __name__ == "__main__":
                         help="Path to fused dataset (default: dataset_fused)")
     parser.add_argument("--save-dir", type=str, default="checkpoints",
                         help="Directory to save checkpoints (default: checkpoints)")
-    parser.add_argument("--epochs", type=int, default=50,
+    parser.add_argument("--epochs", type=int, default=80,
                         help="Number of training epochs (default: 100)")
     parser.add_argument("--batch-size", type=int, default=16,
                         help="Batch size (default: 16)")
@@ -357,6 +362,14 @@ if __name__ == "__main__":
                         help="Number of DataLoader workers (default: 0)")
     parser.add_argument("--seed", type=int, default=42,
                         help="Random seed (default: 42)")
+    parser.add_argument("--c1-channels", type=int, default=16,
+                        help="Conv1 output channels (default: 16)")
+    parser.add_argument("--c2-channels", type=int, default=32,
+                        help="Conv2 output channels (default: 32)")
+    parser.add_argument("--c3-channels", type=int, default=64,
+                        help="Conv3 output channels (default: 64)")
+    parser.add_argument("--hidden-dim", type=int, default=64,
+                        help="Classifier hidden dimension (default: 64)")
     parser.add_argument("--onnx-path", type=str, default=None,
                         help="Path to save ONNX model (default: <save-dir>/best_model.onnx)")
     parser.add_argument("--onnx-opset", type=int, default=11,

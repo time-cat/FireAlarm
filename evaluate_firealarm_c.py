@@ -44,6 +44,7 @@ from firealarm_c_exporter import (
     INPUT_W,
     NUM_CLASSES,
     FireAlarmCNN,
+    _infer_model_dims,
     _load_folded_params,
     _model_buffer_bytes,
 )
@@ -141,8 +142,8 @@ def confusion_matrix(num_classes: int = NUM_CLASSES) -> np.ndarray:
     return np.zeros((num_classes, num_classes), dtype=np.int64)
 
 
-def print_resource_estimate(c_file: Path, h_file: Path, dll_file: Path | None) -> None:
-    sizes = _model_buffer_bytes()
+def print_resource_estimate(c_file: Path, h_file: Path, dll_file: Path | None, dims: Dict[str, int]) -> None:
+    sizes = _model_buffer_bytes(dims)
     print("[INFO] Embedded resource estimate")
     print(f"[INFO]   weights + scales + biases : {sizes['weights_bytes']} B")
     print(f"[INFO]   peak activation buffers   : {sizes['peak_activation_bytes']} B")
@@ -176,7 +177,10 @@ def main() -> None:
     gcc_path = Path(args.gcc)
     gcc_runtime_dir = gcc_path.parent
 
-    print_resource_estimate(c_file, h_file, dll_file if dll_file.exists() else None)
+    params = _load_folded_params(checkpoint_path)
+    dims = _infer_model_dims(params)
+
+    print_resource_estimate(c_file, h_file, dll_file if dll_file.exists() else None, dims)
 
     if args.build_dll or not dll_file.exists():
         build_dll(gcc_path, c_file, dll_file)
@@ -184,7 +188,6 @@ def main() -> None:
     dll_file = dll_file.resolve()
     lib = load_c_library(dll_file, runtime_dir=gcc_runtime_dir)
 
-    params = _load_folded_params(checkpoint_path)
     model = FireAlarmCNN(in_channels=INPUT_C, num_classes=NUM_CLASSES)
     ckpt = torch.load(checkpoint_path, map_location="cpu")
     state = ckpt["model_state_dict"] if isinstance(ckpt, dict) and "model_state_dict" in ckpt else ckpt
