@@ -26,51 +26,65 @@ from dataset import FireAlarmFusedDataset, get_dataloaders
 
 
 # ======================================================================
-# Model Definition — Lightweight CNN for 4-channel input
+# Model Definition — Wider CNN for 4-channel input
 # ======================================================================
+
 
 class FireAlarmCNN(nn.Module):
     """
-    极度轻量化的 CNN 模型（通道减半版）。
-    参数量：~6.7K (FP32 大小约 26KB)
+    面向嵌入式部署的加宽版 CNN。
+
+    相比原始版本，主要扩大中间通道和分类头容量，保持相同的
+    3 个卷积块 + GAP + 2 层全连接的结构，方便 int8 导出和 STM32 端实现。
     """
-    def __init__(self, in_channels=4, num_classes=3):
+
+    def __init__(self, in_channels=4, num_classes=3, channels=(12, 24, 48), hidden_dim=32):
         super().__init__()
 
-        # Block 1: (4, 64, 48) → (8, 32, 24)
+        if len(channels) != 3:
+            raise ValueError("channels must contain exactly 3 stage widths")
+
+        c1, c2, c3 = channels
+
+        # Block 1: (4, 64, 48) → (12, 32, 24)
         self.conv1 = nn.Sequential(
-            nn.Conv2d(in_channels, 8, kernel_size=3, stride=1, padding=1, bias=False),
-            nn.BatchNorm2d(8),
+            nn.Conv2d(in_channels, c1, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(c1),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Block 2: (8, 32, 24) → (16, 16, 12)
+        # Block 2: (12, 32, 24) → (24, 16, 12)
         self.conv2 = nn.Sequential(
-            nn.Conv2d(8, 16, kernel_size=3, stride=1, padding=1, bias=False),
-            nn.BatchNorm2d(16),
+            nn.Conv2d(c1, c2, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(c2),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Block 3: (16, 16, 12) → (32, 8, 6)
+        # Block 3: (24, 16, 12) → (48, 8, 6)
         self.conv3 = nn.Sequential(
-            nn.Conv2d(16, 32, kernel_size=3, stride=1, padding=1, bias=False),
-            nn.BatchNorm2d(32),
+            nn.Conv2d(c2, c3, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(c3),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
 
-        # Global Average Pooling → (32, 1, 1)
+        # Global Average Pooling → (48, 1, 1)
         self.gap = nn.AdaptiveAvgPool2d(1)
 
         # Classifier
         self.classifier = nn.Sequential(
-            nn.Linear(32, 16),
+            nn.Linear(c3, hidden_dim),
             nn.ReLU(inplace=True),
             nn.Dropout(0.5),
-            nn.Linear(16, num_classes),
+            nn.Linear(hidden_dim, num_classes),
         )
+
+        self.in_channels = in_channels
+        self.num_classes = num_classes
+        self.channels = tuple(channels)
+        self.hidden_dim = hidden_dim
 
         self._init_weights()
 
@@ -251,6 +265,7 @@ def main(args):
     model = FireAlarmCNN(in_channels=4, num_classes=3).to(device)
     total_params = sum(p.numel() for p in model.parameters())
     print(f"[INFO] Model parameters: {total_params:,}")
+    print(f"[INFO] Model width: channels={model.channels}, hidden_dim={model.hidden_dim}")
 
     # Loss & Optimizer
     criterion = nn.CrossEntropyLoss()
