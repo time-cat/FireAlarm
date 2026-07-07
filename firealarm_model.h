@@ -8,6 +8,8 @@
 extern "C" {
 #endif
 
+#include <stddef.h>
+
 #define INPUT_H 64
 #define INPUT_W 48
 #define INPUT_C 4
