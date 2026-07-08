@@ -508,16 +508,16 @@ static void softmax3(const float *logits, float *probabilities)
 
 int firealarm_infer(const float input[INPUT_C * INPUT_H * INPUT_W], float output[NUM_CLASSES])
 {{
-    int8_t in_q[INPUT_C * INPUT_H * INPUT_W];
-    int8_t buf1[{conv1_out} * INPUT_H * INPUT_W];
-    int8_t buf2[{conv1_out} * (INPUT_H / 2) * (INPUT_W / 2)];
-    int8_t buf3[{conv2_out} * (INPUT_H / 2) * (INPUT_W / 2)];
-    int8_t buf4[{conv2_out} * (INPUT_H / 4) * (INPUT_W / 4)];
-    int8_t buf5[{conv3_out} * (INPUT_H / 4) * (INPUT_W / 4)];
-    int8_t buf6[{conv3_out} * (INPUT_H / 8) * (INPUT_W / 8)];
-    int8_t gap[{conv3_out}];
-    int8_t fc1[{fc1_out}];
-    int8_t logits_q[NUM_CLASSES];
+    static int8_t in_q[INPUT_C * INPUT_H * INPUT_W];
+    static int8_t buf1[{conv1_out} * INPUT_H * INPUT_W];
+    static int8_t buf2[{conv1_out} * (INPUT_H / 2) * (INPUT_W / 2)];
+    static int8_t buf3[{conv2_out} * (INPUT_H / 2) * (INPUT_W / 2)];
+    static int8_t buf4[{conv2_out} * (INPUT_H / 4) * (INPUT_W / 4)];
+    static int8_t buf5[{conv3_out} * (INPUT_H / 4) * (INPUT_W / 4)];
+    static int8_t buf6[{conv3_out} * (INPUT_H / 8) * (INPUT_W / 8)];
+    static int8_t gap[{conv3_out}];
+    static int8_t fc1[{fc1_out}];
+    static int8_t logits_q[NUM_CLASSES];
 
     for (int i = 0; i < INPUT_C * INPUT_H * INPUT_W; ++i) {{
         in_q[i] = clamp_int8(round_to_int32(input[i] / INPUT_INPUT_SCALE));
